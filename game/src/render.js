@@ -157,6 +157,12 @@ const PAINTERS = {
     circle(ctx, -s * 0.17, -s * 0.5, s * 0.06, INK);
     circle(ctx, s * 0.17, -s * 0.5, s * 0.06, INK);
     circle(ctx, 0, -s * 0.36, s * 0.13, '#e63946');
+    // one-sided flower: makes a Mirror Turn on a clown plainly visible
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      circle(ctx, -s * 0.34 + Math.cos(a) * s * 0.11, s * 0.3 + Math.sin(a) * s * 0.11, s * 0.09, '#ef476f');
+    }
+    circle(ctx, -s * 0.34, s * 0.3, s * 0.08, '#ffd166');
     ctx.beginPath(); ctx.arc(0, -s * 0.3, s * 0.26, 0.1 * Math.PI, 0.9 * Math.PI);
     ctx.lineWidth = 5; ctx.strokeStyle = '#e63946'; ctx.stroke();
   },
@@ -338,6 +344,8 @@ const PAINTERS = {
     line(ctx, 0, s * 0.45, -s * 0.55, s * 1.05, s * 0.2, o.c);
     line(ctx, 0, s * 0.45, s * 0.55, s * 1.05, s * 0.2, o.c);
     starPath(ctx, 0, s * 0.16, s * 0.17); ctx.fillStyle = '#ffd166'; ctx.fill();
+    // diagonal sash: makes a Mirror Turn on an acrobat plainly visible
+    line(ctx, -s * 0.3, -s * 0.12, s * 0.34, s * 0.48, s * 0.16, '#ef476f');
   },
   tightrope(ctx, o) {
     const s = o.s;

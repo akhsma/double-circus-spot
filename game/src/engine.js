@@ -1,6 +1,6 @@
 // Pure game logic for THE DOUBLE CIRCUS — no DOM, no canvas. The browser
 // shell (main.js) and the Node test suite both drive this same code.
-import { SCENES, FAMILIES } from './data.js';
+import { SCENES, FAMILIES, SUSPECTS } from './data.js';
 
 export const PANEL_W = 600;
 export const PANEL_H = 500;
@@ -54,6 +54,7 @@ export function createRun(scene, mode = 'campaign', seed = 7) {
     foundCount: 0, mistakes: 0, hintsUsed: 0, hintsLeft: mode === 'zen' ? 99 : 3,
     score: 0, streak: 0, bestStreak: 0, elapsed: 0, over: false, won: false,
     hintStage: 0, hintTarget: null,
+    accusation: null, // {suspectId, correct, points} — one per scene
   };
 }
 
@@ -82,6 +83,54 @@ export function guess(run, x, y) {
   const penalty = run.mode === 'zen' ? 0 : 40;
   run.score = Math.max(0, run.score - penalty);
   return { result: 'wrong', points: penalty ? -penalty : 0 };
+}
+
+
+// ---------- ACCUSE THE LIAR (the second verb) ----------
+// Each suspect signs their tricks with a pair of families (see SUSPECTS).
+// The culprit is the suspect whose signature covers the most differences in
+// the scene; scene data guarantees a unique maximum, so the liar is always
+// deducible from the evidence. Found differences tally as evidence.
+export function signatureCounts(scene, diffs = scene.diffs) {
+  const counts = {};
+  for (const suspect of SUSPECTS) counts[suspect.id] = 0;
+  for (const df of diffs) {
+    const owner = SUSPECTS.find((su) => su.signature.includes(df.type));
+    if (owner) counts[owner.id]++;
+  }
+  return counts;
+}
+export function culpritFor(scene) {
+  const counts = signatureCounts(scene);
+  return SUSPECTS.reduce((best, su) => (counts[su.id] > counts[best.id] ? su : best), SUSPECTS[0]);
+}
+// The three suspects presented in a scene: the culprit plus the two closest
+// rivals, rotated by scene so the culprit is not always in the same seat.
+export function suspectsFor(scene) {
+  const counts = signatureCounts(scene);
+  const ranked = [...SUSPECTS].sort((a, b) => counts[b.id] - counts[a.id]);
+  const trio = ranked.slice(0, 3);
+  const rot = hashSeed(scene.id) % 3;
+  return [...trio.slice(rot), ...trio.slice(0, rot)];
+}
+// Evidence so far: signature tallies over the differences already found.
+export function evidenceFor(run) {
+  return signatureCounts(null, run.diffs.filter((df) => df.found));
+}
+export const ACCUSE_BASE = 200;      // correct accusation, all lies found
+export const ACCUSE_EARLY = 25;      // extra per lie still unfound (the gamble)
+export const ACCUSE_WRONG = 150;     // penalty for accusing an innocent
+// Accuse once per scene, any time. Correct pays more the earlier you dare;
+// wrong costs points (never in Zen). Returns null if already accused.
+export function accuse(run, scene, suspectId) {
+  if (run.accusation) return null;
+  const correct = culpritFor(scene).id === suspectId;
+  const unfound = run.diffs.length - run.foundCount;
+  const points = correct ? ACCUSE_BASE + ACCUSE_EARLY * unfound
+    : run.mode === 'zen' ? 0 : -ACCUSE_WRONG;
+  run.score = Math.max(0, run.score + points);
+  run.accusation = { suspectId, correct, points, unfoundAtAccusation: unfound };
+  return run.accusation;
 }
 
 // Staged hints: 1st press names the trick family, 2nd narrows to a quadrant,
@@ -113,11 +162,11 @@ export function starsFor(run, parSeconds) {
 }
 export const parFor = (scene) => 45 + scene.diffs.length * 18;
 
-// Campaign endings, graded on total stars across all 14 scenes (max 42).
+// Campaign endings, graded on total stars across all 20 scenes (max 60).
 export const ENDINGS = [
-  { min: 36, title: 'Ringmaster of Both Rings', text: 'Every lie caught, every curtain lifted. The Double Circus folds its tents and follows YOU now.' },
-  { min: 26, title: 'Chief Inspector of Illusions', text: 'The circus keeps its secrets from everyone except you. A brass key, a front-row seat, forever.' },
-  { min: 14, title: 'Friend of the Troupe', text: 'You caught enough to earn the troupe’s respect — and a standing invitation to opening night.' },
+  { min: 51, title: 'Ringmaster of Both Rings', text: 'Every lie caught, every curtain lifted. The Double Circus folds its tents and follows YOU now.' },
+  { min: 37, title: 'Chief Inspector of Illusions', text: 'The circus keeps its secrets from everyone except you. A brass key, a front-row seat, forever.' },
+  { min: 20, title: 'Friend of the Troupe', text: 'You caught enough to earn the troupe’s respect — and a standing invitation to opening night.' },
   { min: 0,  title: 'The Audience Member Who Stayed', text: 'The tents come down, the lights go out, and some tricks stay tricks. The circus will return.' },
 ];
 export const endingFor = (totalStars) => ENDINGS.find((e) => totalStars >= e.min);
@@ -143,16 +192,18 @@ export function blitzOrder(seed) {
 
 // Persistence shape (localStorage in the browser, plain object in tests).
 export function freshSave() {
-  return { stars: {}, unlocked: 1, journal: {}, daily: {}, blitzBest: 0, ending: null };
+  return { stars: {}, unlocked: 1, journal: {}, daily: {}, blitzBest: 0, ending: null, unmasked: {} };
 }
-export function recordClear(save, sceneIndex, stars, foundTypes) {
+export function recordClear(save, sceneIndex, stars, foundTypes, accusedCorrectly = false) {
   const scene = SCENES[sceneIndex];
   save.stars[scene.id] = Math.max(save.stars[scene.id] ?? 0, stars);
   save.unlocked = Math.max(save.unlocked, Math.min(SCENES.length, sceneIndex + 2));
   for (const t of foundTypes) save.journal[t] = (save.journal[t] ?? 0) + 1;
+  if (accusedCorrectly) { save.unmasked ??= {}; save.unmasked[scene.id] = true; }
   const total = Object.values(save.stars).reduce((a, b) => a + b, 0);
   if (Object.keys(save.stars).length === SCENES.length) save.ending = endingFor(total).title;
   return save;
 }
 export const totalStars = (save) => Object.values(save.stars).reduce((a, b) => a + b, 0);
+export const totalUnmasked = (save) => Object.keys(save.unmasked ?? {}).length;
 export const journalComplete = (save) => Object.keys(FAMILIES).every((t) => (save.journal[t] ?? 0) > 0);

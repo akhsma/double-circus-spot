@@ -41,5 +41,9 @@ export const sfx = {
   hint() { tone(880, 0, 0.14, 'sine', 0.12); tone(1174, 0.1, 0.2, 'sine', 0.12); },
   win() { [523, 659, 784, 1046, 784, 1046].forEach((f, i) => tone(f, i * 0.11, 0.32, 'triangle', 0.16)); },
   lose() { [392, 330, 262].forEach((f, i) => tone(f, i * 0.16, 0.3, 'triangle', 0.14)); },
+  accuse(correct) {
+    if (correct) [659, 880, 1174, 1568].forEach((f, i) => tone(f, i * 0.09, 0.3, 'triangle', 0.17));
+    else { tone(233, 0, 0.3, 'sawtooth', 0.09, 155); tone(155, 0.18, 0.4, 'sawtooth', 0.09, 110); }
+  },
   tick() { tone(1046, 0, 0.05, 'square', 0.04); },
 };

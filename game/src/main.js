@@ -1,10 +1,12 @@
 // THE DOUBLE CIRCUS — browser shell: screens, input, timers, persistence.
 // All rules live in engine.js; all art in render.js; all scenes in data.js.
-import { SCENES, FAMILIES, TOTALS } from './data.js';
+import { SCENES, FAMILIES, SUSPECTS, TOTALS } from './data.js';
 import {
   createRun, guess, useHint, starsFor, parFor, endingFor, dailyFor,
   blitzOrder, blitzBonus, BLITZ_START, freshSave, recordClear, totalStars,
   journalComplete, mutatedObjects, PANEL_W, PANEL_H,
+  accuse, suspectsFor, evidenceFor, culpritFor, totalUnmasked,
+  ACCUSE_BASE, ACCUSE_EARLY, ACCUSE_WRONG,
 } from './engine.js';
 import { drawPanel } from './render.js';
 import { sfx, setMuted, isMuted } from './audio.js';
@@ -37,6 +39,7 @@ const view = {
   mouse: { x: -99, y: -99 }, lens: false,
   cross: { x: 300, y: 250, on: false },
   paused: false, result: null, // {title, lines, stars, nextLabel}
+  accuseOpen: false, pendingClear: false, accuseSkipped: false,
   blitz: null, // {order, pos, timeLeft, cleared, score}
   dailyInfo: null,
   wrongMarks: [], // {x,y,panel,until}
@@ -105,9 +108,10 @@ function startScene(index, mode, runSeed = seed) {
   view.mode = mode;
   view.run = createRun(SCENES[index], mode, runSeed);
   view.result = null; view.paused = false; view.wrongMarks = []; view.hintRing = null;
+  view.accuseOpen = false; view.pendingClear = false; view.accuseSkipped = false;
   view.screen = 'play';
   cachePanels(SCENES[index], runSeed);
-  say(mode === 'zen' ? 'No clock, no penalties. Just look.' : 'Click a difference in either ring.', 3000);
+  say(mode === 'zen' ? 'No clock, no penalties. Spot, then accuse the liar.' : 'Click a difference in either ring — then accuse the liar (A).', 3400);
 }
 function startBlitz() {
   view.blitz = { order: blitzOrder(seed + Math.floor(Math.random() * 100000)), pos: 0, timeLeft: BLITZ_START, cleared: 0, score: 0 };
@@ -124,33 +128,73 @@ function startDaily() {
   else say('The Daily Ring: one scored attempt today.', 3200);
 }
 
+function accuseLine() {
+  const run = view.run, scene = SCENES[view.sceneIndex];
+  if (!run.accusation) return '⚖ The liar slipped away unaccused.';
+  const culprit = culpritFor(scene);
+  if (run.accusation.correct)
+    return `⚖ You unmasked ${culprit.name} ${culprit.role}! (+${run.accusation.points})`;
+  const accused = SUSPECTS.find((su) => su.id === run.accusation.suspectId);
+  return `⚖ ${accused.name} was innocent — it was ${culprit.name} ${culprit.role}. (${run.accusation.points})`;
+}
+function doAccuse(suspectId) {
+  const run = view.run, scene = SCENES[view.sceneIndex];
+  const res = accuse(run, scene, suspectId);
+  if (!res) return;
+  sfx.accuse(res.correct);
+  view.accuseOpen = false;
+  say(res.correct ? `⚖ ${culpritFor(scene).name} unmasked! +${res.points} points`
+                  : `⚖ Wrong suspect — the liar laughs. ${res.points} points`, 3600);
+  if (view.pendingClear) { view.pendingClear = false; finishClear(); }
+}
+function skipAccuse() {
+  view.accuseOpen = false;
+  if (view.pendingClear) { view.pendingClear = false; view.accuseSkipped = true; finishClear(); }
+}
+function openAccuse() {
+  const run = view.run;
+  if (!run || view.result) return;
+  if (run.accusation) { say(accuseLine(), 3000); return; }
+  sfx.click();
+  view.accuseOpen = true;
+}
 function onSceneCleared() {
+  // Final chance: accuse before the result card, if not already accused.
+  if (!view.run.accusation && !view.accuseSkipped) {
+    view.pendingClear = true;
+    view.accuseOpen = true;
+    sfx.win();
+    return;
+  }
+  finishClear();
+}
+function finishClear() {
   const run = view.run, scene = SCENES[view.sceneIndex];
   const stars = starsFor(run, parFor(scene));
   sfx.win();
   if (view.mode === 'campaign') {
-    recordClear(view.save, view.sceneIndex, stars, run.diffs.map((d) => d.type));
+    recordClear(view.save, view.sceneIndex, stars, run.diffs.map((d) => d.type), run.accusation?.correct ?? false);
     storeSave();
     const done = Object.keys(view.save.stars).length === SCENES.length;
     const total = totalStars(view.save);
     view.result = done
-      ? { title: '🎪 The Final Curtain', stars, lines: [endingFor(total).title, endingFor(total).text, `${total} of 42 stars · Journal ${journalComplete(view.save) ? 'complete!' : 'still missing tricks'}`], nextLabel: 'BACK TO THE MAP', next: () => { view.screen = 'menu'; view.result = null; } }
-      : { title: 'Ring Cleared!', stars, lines: [`${scene.title} — every lie caught.`, `Score ${run.score} · ${run.mistakes} wrong clicks · ${fmtTime(run.elapsed)}`], nextLabel: 'NEXT SCENE ▶', next: () => startScene(Math.min(SCENES.length - 1, view.sceneIndex + 1), 'campaign') };
+      ? { title: '🎪 The Final Curtain', stars, lines: [endingFor(total).title, endingFor(total).text, `${total} of 60 stars · ⚖ ${totalUnmasked(view.save)} of 20 liars unmasked · Journal ${journalComplete(view.save) ? 'complete!' : 'still missing tricks'}`], nextLabel: 'BACK TO THE MAP', next: () => { view.screen = 'menu'; view.result = null; } }
+      : { title: 'Ring Cleared!', stars, lines: [`${scene.title} — every lie caught.`, accuseLine(), `Score ${run.score} · ${run.mistakes} wrong clicks · ${fmtTime(run.elapsed)}`], nextLabel: 'NEXT SCENE ▶', next: () => startScene(Math.min(SCENES.length - 1, view.sceneIndex + 1), 'campaign') };
   } else if (view.mode === 'blitz') {
     const b = view.blitz;
     b.cleared++; b.score += run.score; b.pos++;
     b.timeLeft += blitzBonus(scene);
     if (b.pos >= b.order.length) return endBlitz(true);
     const nextIndex = b.order[b.pos];
-    view.result = { title: `+${blitzBonus(scene)}s banked!`, stars, lines: [`${b.cleared} rings cleared · ${fmtTime(b.timeLeft)} on the clock`], nextLabel: 'NEXT RING ▶', next: () => startScene(nextIndex, 'blitz') };
+    view.result = { title: `+${blitzBonus(scene)}s banked!`, stars, lines: [accuseLine(), `${b.cleared} rings cleared · ${fmtTime(b.timeLeft)} on the clock`], nextLabel: 'NEXT RING ▶', next: () => startScene(nextIndex, 'blitz') };
   } else if (view.mode === 'daily') {
     if (view.dailyInfo.scored) {
       view.save.daily[view.dailyInfo.date] = { score: run.score, stars, mistakes: run.mistakes, seconds: Math.round(run.elapsed) };
       storeSave();
     }
-    view.result = { title: 'Daily Ring Cleared!', stars, lines: [`Score ${run.score} · ${run.mistakes} wrong · ${fmtTime(run.elapsed)}`, view.dailyInfo.scored ? 'Scored. Come back tomorrow for a new ring.' : 'Practice run — today was already scored.'], nextLabel: 'BACK TO THE MAP', next: () => { view.screen = 'menu'; view.result = null; } };
+    view.result = { title: 'Daily Ring Cleared!', stars, lines: [accuseLine(), `Score ${run.score} · ${run.mistakes} wrong · ${fmtTime(run.elapsed)}`, view.dailyInfo.scored ? 'Scored. Come back tomorrow for a new ring.' : 'Practice run — today was already scored.'], nextLabel: 'BACK TO THE MAP', next: () => { view.screen = 'menu'; view.result = null; } };
   } else { // zen
-    view.result = { title: 'All Found. Breathe.', stars, lines: [`${scene.title} — spotted in ${fmtTime(run.elapsed)}.`], nextLabel: 'ANOTHER SCENE ▶', next: () => startScene((view.sceneIndex + 1) % SCENES.length, 'zen') };
+    view.result = { title: 'All Found. Breathe.', stars, lines: [accuseLine(), `${scene.title} — spotted in ${fmtTime(run.elapsed)}.`], nextLabel: 'ANOTHER SCENE ▶', next: () => startScene((view.sceneIndex + 1) % SCENES.length, 'zen') };
   }
 }
 function endBlitz(finishedAll = false) {
@@ -169,7 +213,7 @@ function endBlitz(finishedAll = false) {
 // ---------- guessing ----------
 function doGuess(panelX, panelY, panel) {
   const run = view.run;
-  if (!run || run.over || view.paused || view.result) return;
+  if (!run || run.over || view.paused || view.result || view.accuseOpen) return;
   const res = guess(run, panelX, panelY);
   if (res.result === 'found') {
     sfx.found(run.streak);
@@ -185,7 +229,7 @@ function doGuess(panelX, panelY, panel) {
 }
 function doHint() {
   const run = view.run;
-  if (!run || run.over || view.paused) return;
+  if (!run || run.over || view.paused || view.accuseOpen) return;
   const hint = useHint(run);
   if (!hint) { say('No hints left in this ring.'); return; }
   sfx.hint();
@@ -197,11 +241,11 @@ function doHint() {
 function drawMenu() {
   bg();
   text('🎪 THE DOUBLE CIRCUS', W / 2, 62, 54, PAPER, 'center', 900);
-  text('Two rings. One of them is lying. 14 scenes · 116 differences · 8 trick families · 4 modes · 4 endings',
+  text('Spot the lies, then ACCUSE THE LIAR · 20 scenes · 224 differences · 8 trick families · 3 suspects a scene · 4 modes · 4 endings',
     W / 2, 102, 19, GOLD, 'center', 700);
   // mode cards
   const modes = [
-    ['▶ CAMPAIGN', '14 scenes in order\nstars, unlocks, endings', () => startScene(Math.min(view.save.unlocked - 1, SCENES.length - 1), 'campaign'), '#e63946'],
+    ['▶ CAMPAIGN', '20 scenes in order\nstars, suspects, endings', () => startScene(Math.min(view.save.unlocked - 1, SCENES.length - 1), 'campaign'), '#e63946'],
     ['⚡ BLITZ', 'One shared clock,\nchain of rings', startBlitz, '#f77f00'],
     ['📅 DAILY RING', 'Date-seeded scene,\none scored attempt', startDaily, '#118ab2'],
     ['🍃 ZEN', 'No timer, no penalties\nfree hints', () => startScene(0, 'zen'), '#06d6a0'],
@@ -211,12 +255,12 @@ function drawMenu() {
     button(x, 128, 285, 58, label, () => { sfx.click(); action(); }, { fill, size: 24 });
     sub.split('\n').forEach((ln, k) => text(ln, x + 142, 206 + k * 20, 15, 'rgba(255,248,236,0.8)', 'center', 600));
   });
-  // campaign grid 7 x 2
-  text(`CAMPAIGN MAP — ★ ${totalStars(view.save)} / 42${view.save.ending ? ` · Ending: ${view.save.ending}` : ''}${view.save.blitzBest ? ` · Blitz best ${view.save.blitzBest}` : ''}`,
+  // campaign grid 10 x 2
+  text(`CAMPAIGN MAP — ★ ${totalStars(view.save)} / 60 · ⚖ ${totalUnmasked(view.save)} / 20 liars unmasked${view.save.ending ? ` · Ending: ${view.save.ending}` : ''}${view.save.blitzBest ? ` · Blitz best ${view.save.blitzBest}` : ''}`,
     40, 268, 20, GOLD, 'left', 900);
   SCENES.forEach((scene, i) => {
-    const col = i % 7, row = Math.floor(i / 7);
-    const x = 40 + col * 172, y = 292 + row * 148, w = 160, h = 134;
+    const col = i % 10, row = Math.floor(i / 10);
+    const x = 24 + col * 124, y = 292 + row * 148, w = 114, h = 134;
     const locked = i >= view.save.unlocked;
     const hover = !locked && view.mouse.x >= x && view.mouse.x <= x + w && view.mouse.y >= y && view.mouse.y <= y + h;
     rr(x, y, w, h, 16);
@@ -225,7 +269,7 @@ function drawMenu() {
     ctx.fillStyle = locked ? '#332b52' : g; ctx.fill();
     if (!locked) { rr(x, y, w, h, 16); ctx.fillStyle = 'rgba(22,11,56,0.42)'; ctx.fill(); }
     ctx.lineWidth = hover ? 5 : 3; ctx.strokeStyle = hover ? GOLD : 'rgba(255,248,236,0.5)'; ctx.stroke();
-    text(`${i + 1}`, x + 16, y + 24, 20, GOLD, 'left', 900);
+    text(`${i + 1}`, x + 10, y + 22, 16, GOLD, 'left', 900);
     if (locked) {
       text('🔒', x + w / 2, y + 62, 34, PAPER, 'center');
       text('Locked', x + w / 2, y + 98, 16, 'rgba(255,248,236,0.7)', 'center', 700);
@@ -233,16 +277,16 @@ function drawMenu() {
       // wrap title to two lines
       const words = scene.title.replace(/^The /, '').split(' ');
       let l1 = '', l2 = '';
-      for (const wd of words) { if ((l1 + ' ' + wd).trim().length <= 13 && !l2) l1 = (l1 + ' ' + wd).trim(); else l2 = (l2 + ' ' + wd).trim(); }
-      text(l1, x + w / 2, y + 52, 17, PAPER, 'center', 900);
-      if (l2) text(l2, x + w / 2, y + 74, 17, PAPER, 'center', 900);
-      text(`${scene.diffs.length} differences`, x + w / 2, y + 98, 14, 'rgba(255,248,236,0.85)', 'center', 700);
-      starsRow(x + w / 2 - 34, y + 120, view.save.stars[scene.id] ?? 0, 11);
+      for (const wd of words) { if ((l1 + ' ' + wd).trim().length <= 11 && !l2) l1 = (l1 + ' ' + wd).trim(); else l2 = (l2 + ' ' + wd).trim(); }
+      text(l1, x + w / 2, y + 52, 14, PAPER, 'center', 900);
+      if (l2) text(l2, x + w / 2, y + 72, 14, PAPER, 'center', 900);
+      text(`${scene.diffs.length} lies · ⚖`, x + w / 2, y + 96, 12, 'rgba(255,248,236,0.85)', 'center', 700);
+      starsRow(x + w / 2 - 27, y + 118, view.save.stars[scene.id] ?? 0, 9);
       view.buttons.push({ x, y, w, h, action: () => { sfx.click(); startScene(i, 'campaign'); } });
     }
   });
   button(40, 640, 300, 52, '📖 TRICK JOURNAL', () => { sfx.click(); view.screen = 'journal'; }, { fill: '#5a189a', size: 20 });
-  text('Click a difference in either ring · H hint · L lens · Arrows + Enter keyboard play · P pause',
+  text('Click a difference · A accuse the liar · H hint · L lens · Arrows + Enter · P pause',
     700, 666, 16, 'rgba(255,248,236,0.75)', 'center', 600);
 }
 
@@ -377,12 +421,17 @@ function drawPlay(now) {
   // footer: message + controls
   const msg = now < view.messageUntil ? view.message : 'Click a difference in either ring.';
   text(msg, W / 2, 624, 20, GOLD, 'center', 800);
-  const bw = 196, gap = 14, total = bw * 5 + gap * 4, bx = (W - total) / 2;
-  button(bx, 646, bw, 54, `💡 HINT (${run.hintsLeft > 90 ? '∞' : run.hintsLeft})`, doHint, { fill: '#5a189a', size: 19 });
-  button(bx + (bw + gap), 646, bw, 54, view.lens ? '🔍 LENS ON' : '🔍 LENS', () => { view.lens = !view.lens; sfx.click(); }, { fill: view.lens ? '#f77f00' : '#118ab2', size: 19 });
-  button(bx + 2 * (bw + gap), 646, bw, 54, view.paused ? '▶ RESUME' : '⏸ PAUSE', () => { view.paused = !view.paused; sfx.click(); }, { fill: '#3a506b', size: 19 });
-  button(bx + 3 * (bw + gap), 646, bw, 54, '↻ RESTART', () => { sfx.click(); startScene(view.sceneIndex, view.mode, run.seed); }, { fill: '#3a506b', size: 19 });
-  button(bx + 4 * (bw + gap), 646, bw, 54, '🎪 MAP', () => { sfx.click(); view.screen = 'menu'; view.result = null; }, { fill: '#e63946', size: 19 });
+  const bw = 196, gap = 12, total = bw * 6 + gap * 5, bx = (W - total) / 2;
+  const accuseLabel = run.accusation
+    ? (run.accusation.correct ? '⚖ LIAR UNMASKED ✔' : '⚖ WRONG SUSPECT ✘')
+    : '⚖ ACCUSE THE LIAR';
+  button(bx, 646, bw, 54, accuseLabel, openAccuse,
+    { fill: run.accusation ? (run.accusation.correct ? '#06d6a0' : '#6c757d') : '#c9184a', size: 17 });
+  button(bx + (bw + gap), 646, bw, 54, `💡 HINT (${run.hintsLeft > 90 ? '∞' : run.hintsLeft})`, doHint, { fill: '#5a189a', size: 19 });
+  button(bx + 2 * (bw + gap), 646, bw, 54, view.lens ? '🔍 LENS ON' : '🔍 LENS', () => { view.lens = !view.lens; sfx.click(); }, { fill: view.lens ? '#f77f00' : '#118ab2', size: 19 });
+  button(bx + 3 * (bw + gap), 646, bw, 54, view.paused ? '▶ RESUME' : '⏸ PAUSE', () => { view.paused = !view.paused; sfx.click(); }, { fill: '#3a506b', size: 19 });
+  button(bx + 4 * (bw + gap), 646, bw, 54, '↻ RESTART', () => { sfx.click(); startScene(view.sceneIndex, view.mode, run.seed); }, { fill: '#3a506b', size: 19 });
+  button(bx + 5 * (bw + gap), 646, bw, 54, '🎪 MAP', () => { sfx.click(); view.screen = 'menu'; view.result = null; }, { fill: '#e63946', size: 19 });
 
   if (view.paused && !view.result) {
     ctx.fillStyle = 'rgba(16,8,40,0.82)'; ctx.fillRect(0, 0, W, H);
@@ -407,6 +456,48 @@ function drawPlay(now) {
     });
     button(W / 2 - 170, 448, 340, 60, r.nextLabel, () => { sfx.click(); r.next(); }, { size: 22 });
   }
+  if (view.accuseOpen) drawAccuse();
+}
+
+// ACCUSE THE LIAR overlay: three suspect cards, their signature families,
+// and the evidence tally from the differences found so far.
+function drawAccuse() {
+  const run = view.run, scene = SCENES[view.sceneIndex];
+  const evidence = evidenceFor(run);
+  const unfound = run.diffs.length - run.foundCount;
+  ctx.fillStyle = 'rgba(16,8,40,0.86)'; ctx.fillRect(0, 0, W, H);
+  rr(120, 64, 1040, 592, 26);
+  ctx.fillStyle = '#2b1055'; ctx.fill();
+  ctx.lineWidth = 5; ctx.strokeStyle = '#c9184a'; ctx.stroke();
+  text('⚖ ACCUSE THE LIAR', W / 2, 112, 42, PAPER, 'center', 900);
+  text(`Every lie you found is evidence (${run.foundCount} of ${run.diffs.length}). The liar's signature covers the most tricks in this ring.`,
+    W / 2, 150, 18, GOLD, 'center', 700);
+  suspectsFor(scene).forEach((su, i) => {
+    const x = 156 + i * 332, y = 178, w = 308, h = 356;
+    rr(x, y, w, h, 20);
+    ctx.fillStyle = '#1b1035'; ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = su.colour; ctx.stroke();
+    text(su.icon, x + w / 2, y + 52, 52, PAPER, 'center');
+    text(su.name, x + w / 2, y + 104, 32, PAPER, 'center', 900);
+    text(su.role, x + w / 2, y + 134, 17, su.colour, 'center', 800);
+    text('signs tricks with', x + w / 2, y + 164, 14, 'rgba(255,248,236,0.65)', 'center', 600);
+    su.signature.forEach((fam, k) =>
+      text(FAMILIES[fam].name, x + w / 2, y + 190 + k * 24, 18, GOLD, 'center', 800));
+    text(`Evidence: ${evidence[su.id]} of your finds`, x + w / 2, y + 256, 19,
+      evidence[su.id] > 0 ? TEAL : 'rgba(255,248,236,0.6)', 'center', 900);
+    // evidence pips
+    for (let k = 0; k < Math.max(evidence[su.id], 1); k++) {
+      ctx.beginPath();
+      ctx.arc(x + w / 2 - (Math.max(evidence[su.id], 1) - 1) * 11 + k * 22, y + 284, 7, 0, Math.PI * 2);
+      ctx.fillStyle = evidence[su.id] ? TEAL : 'rgba(255,248,236,0.25)'; ctx.fill();
+    }
+    button(x + 44, y + h - 62, w - 88, 50, `⚖ ACCUSE ${su.name} (${i + 1})`,
+      () => doAccuse(su.id), { fill: '#c9184a', size: 18 });
+  });
+  text(`Correct now: +${ACCUSE_BASE + ACCUSE_EARLY * unfound} points${unfound ? ` (accuse early, earn more)` : ''} · Wrong: ${run.mode === 'zen' ? 'no penalty in Zen' : `−${ACCUSE_WRONG}`} · One accusation per scene`,
+    W / 2, 562, 18, PAPER, 'center', 800);
+  button(W / 2 - 190, 584, 380, 54, view.pendingClear ? 'LET THEM GO' : 'KEEP SPOTTING (ESC)',
+    skipAccuse, { fill: '#3a506b', size: 19 });
 }
 
 // ---------- loop ----------
@@ -414,7 +505,7 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (view.screen === 'play' && view.run && !view.run.over && !view.paused && !view.result) {
+  if (view.screen === 'play' && view.run && !view.run.over && !view.paused && !view.result && !view.accuseOpen) {
     view.run.elapsed += dt;
     if (view.mode === 'blitz' && view.blitz) {
       view.blitz.timeLeft -= dt;
@@ -442,7 +533,7 @@ canvas.addEventListener('pointerdown', (e) => {
   for (const b of [...view.buttons].reverse()) {
     if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) { b.action(); return; }
   }
-  if (view.screen === 'play' && !view.result && !view.paused) {
+  if (view.screen === 'play' && !view.result && !view.paused && !view.accuseOpen) {
     if (p.y >= PANEL_Y && p.y < PANEL_Y + PANEL_H) {
       if (p.x >= LEFT_X && p.x < LEFT_X + PANEL_W) doGuess(p.x - LEFT_X, p.y - PANEL_Y, 0);
       else if (p.x >= RIGHT_X && p.x < RIGHT_X + PANEL_W) doGuess(p.x - RIGHT_X, p.y - PANEL_Y, 1);
@@ -453,6 +544,12 @@ window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (view.screen !== 'play') {
     if (k === 'escape') view.screen = 'menu';
+    return;
+  }
+  if (view.accuseOpen) {
+    const trio = suspectsFor(SCENES[view.sceneIndex]);
+    if (k === '1' || k === '2' || k === '3') doAccuse(trio[Number(k) - 1].id);
+    else if (k === 'escape' || k === 'a') skipAccuse();
     return;
   }
   const step = e.shiftKey ? 8 : 26;
@@ -467,7 +564,8 @@ window.addEventListener('keydown', (e) => {
     if (view.result) { view.result.next(); }
     else if (view.cross.on) doGuess(view.cross.x, view.cross.y, 0);
     e.preventDefault();
-  } else if (k === 'h') doHint();
+  } else if (k === 'a') openAccuse();
+  else if (k === 'h') doHint();
   else if (k === 'l' || k === 'm') view.lens = !view.lens;
   else if (k === 'p') view.paused = !view.paused;
   else if (k === 'r') startScene(view.sceneIndex, view.mode, view.run?.seed ?? seed);
@@ -477,26 +575,32 @@ window.addEventListener('keydown', (e) => {
 
 // ---------- screenshot staging (?shot=...&seed=7) ----------
 if (shot === 'cover') {
-  // Mid-game in the Elephant Parade: 3 caught, 5 still hiding.
+  // Mid-game in the Elephant Parade: 5 caught, 6 still hiding, evidence
+  // mounting — the ACCUSE THE LIAR button is the second verb on show.
   startScene(6, 'campaign');
-  for (const d of view.run.diffs.slice(0, 3)) guess(view.run, d.x, d.y);
-  view.run.score = 375; view.run.elapsed = 58; view.run.streak = 3;
-  say('✔ The baby elephant grew  (+150)', 60000);
+  for (const i of [6, 7, 9, 10, 0]) guess(view.run, view.run.diffs[i].x, view.run.diffs[i].y);
+  view.run.score = 750; view.run.elapsed = 58; view.run.streak = 5;
+  say('✔ Evidence mounts: VESPER signs vanishings + shadows — press A to accuse!', 60000);
 } else if (shot === 'map') {
-  view.save = { ...freshSave(), unlocked: 9, blitzBest: 6, journal: { vanish: 5, colour: 7, move: 4, size: 3, flip: 6, label: 8, count: 2 },
-    stars: { gates: 3, wheel: 3, carousel: 2, lion: 3, clowncar: 2, candy: 3, elephants: 2, magic: 1 } };
+  view.save = { ...freshSave(), unlocked: 13, blitzBest: 6,
+    journal: { vanish: 5, colour: 7, move: 4, size: 3, flip: 6, label: 8, count: 2, shadow: 4 },
+    unmasked: { gates: true, wheel: true, carousel: true, lion: true, clowncar: true, candy: true, elephants: true, magic: true },
+    stars: { gates: 3, wheel: 3, carousel: 2, lion: 3, clowncar: 2, candy: 3, elephants: 2, magic: 3, trapeze: 2, tickets: 3, cannon: 2, menagerie: 1 } };
   view.screen = 'menu';
-} else if (shot === 'journal') {
-  view.save = { ...freshSave(), unlocked: 9, journal: { vanish: 5, colour: 7, move: 4, size: 3, flip: 6, label: 8, count: 2 } };
-  view.screen = 'journal';
+} else if (shot === 'accuse') {
+  // The accusation itself: evidence tallied, three suspects, one choice.
+  startScene(14, 'campaign'); // The Vanishing Cabinet
+  for (const d of view.run.diffs.slice(0, 8)) guess(view.run, d.x, d.y);
+  view.run.score = 1100; view.run.elapsed = 84; view.run.streak = 4;
+  view.accuseOpen = true;
 } else if (shot === 'finale') {
   // Tightrope finale with the lens up, mid-hunt.
-  startScene(12, 'campaign');
+  startScene(18, 'campaign');
   for (const i of [3, 4, 5, 8, 9]) guess(view.run, view.run.diffs[i].x, view.run.diffs[i].y);
   view.run.score = 640; view.run.elapsed = 96; view.run.streak = 3;
   view.lens = true;
   view.mouse = { x: RIGHT_X + 498, y: PANEL_Y + 385 };
-  say('🔥 Streak ×3 — keep it alive!', 60000);
+  say('🔥 Streak ×3 — keep it alive, then accuse the liar!', 60000);
 }
 
 requestAnimationFrame(frame);
