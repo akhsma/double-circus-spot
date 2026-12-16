@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Double Circus — Spot the Difference</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #160b38; min-height: 100vh; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas {
+    width: min(100vw, calc(100vh * 16 / 9));
+    height: auto;
+    aspect-ratio: 16 / 9;
+    display: block;
+    cursor: pointer;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720" aria-label="The Double Circus spot-the-difference game"></canvas>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
