@@ -2,11 +2,13 @@
 // Covers scene-data integrity (every difference is a real mutation),
 // hit-testing, scoring, hints, modes, save/load shape and endings.
 import assert from 'node:assert/strict';
-import { SCENES, FAMILIES, TOTALS } from './game/src/data.js';
+import { SCENES, FAMILIES, SUSPECTS, TOTALS } from './game/src/data.js';
 import {
   createRun, guess, useHint, starsFor, parFor, endingFor, dailyFor,
   blitzOrder, blitzBonus, BLITZ_START, freshSave, recordClear, totalStars,
   journalComplete, mutatedObjects, diffPoint, rng, hashSeed, PANEL_W, PANEL_H,
+  accuse, culpritFor, suspectsFor, evidenceFor, signatureCounts, totalUnmasked,
+  ACCUSE_BASE, ACCUSE_EARLY, ACCUSE_WRONG,
 } from './game/src/engine.js';
 import { KINDS } from './game/src/render.js';
 
@@ -17,17 +19,19 @@ function test(name, fn) {
 }
 
 // ---- scene data integrity ----
-test('14 scenes, 116 differences, 8 families, 4 modes, 4 endings', () => {
-  assert.equal(TOTALS.scenes, 14);
-  assert.equal(TOTALS.differences, 116);
+test('20 scenes, 224 differences, 8 families, 4 modes, 4 endings, 4 suspects', () => {
+  assert.equal(TOTALS.scenes, 20);
+  assert.equal(TOTALS.differences, 224);
   assert.equal(TOTALS.families, 8);
   assert.equal(TOTALS.modes, 4);
   assert.equal(TOTALS.endings, 4);
-  assert.ok(TOTALS.objects >= 160, `objects ${TOTALS.objects}`);
+  assert.equal(TOTALS.suspects, 4);
+  assert.equal(TOTALS.suspectsPerScene, 3);
+  assert.equal(TOTALS.objects, 257);
 });
-test('differences ramp from 5 to 12 across the campaign', () => {
-  assert.equal(SCENES[0].diffs.length, 5);
-  assert.equal(SCENES.at(-1).diffs.length, 12);
+test('differences ramp from 8 to 13 across the campaign', () => {
+  assert.equal(SCENES[0].diffs.length, 8);
+  assert.equal(SCENES.at(-1).diffs.length, 13);
   for (let i = 1; i < SCENES.length; i++)
     assert.ok(SCENES[i].diffs.length >= SCENES[i - 1].diffs.length - 1, `scene ${i} dips too far`);
 });
@@ -70,7 +74,7 @@ test('every difference is a real, visible mutation of a real object', () => {
 test('all 8 trick families are used, each at least 5 times', () => {
   const counts = {};
   for (const s of SCENES) for (const d of s.diffs) counts[d.type] = (counts[d.type] ?? 0) + 1;
-  for (const t of Object.keys(FAMILIES)) assert.ok((counts[t] ?? 0) >= 5, `${t} only ${counts[t]}`);
+  for (const t of Object.keys(FAMILIES)) assert.ok((counts[t] ?? 0) >= 10, `${t} only ${counts[t]}`);
 });
 test('mutated ring differs from the original only by the declared diffs', () => {
   for (const scene of SCENES) {
@@ -165,10 +169,11 @@ test('stars: flawless+fast = 3, sloppy = 1, unwon = 0', () => {
   assert.equal(starsFor(sloppy, parFor(scene)), 1);
   assert.equal(starsFor(createRun(scene), parFor(scene)), 0);
 });
-test('four endings graded on total stars', () => {
-  assert.equal(endingFor(42).title, 'Ringmaster of Both Rings');
-  assert.equal(endingFor(30).title, 'Chief Inspector of Illusions');
-  assert.equal(endingFor(20).title, 'Friend of the Troupe');
+test('four endings graded on total stars (max 60)', () => {
+  assert.equal(endingFor(60).title, 'Ringmaster of Both Rings');
+  assert.equal(endingFor(51).title, 'Ringmaster of Both Rings');
+  assert.equal(endingFor(40).title, 'Chief Inspector of Illusions');
+  assert.equal(endingFor(25).title, 'Friend of the Troupe');
   assert.equal(endingFor(3).title, 'The Audience Member Who Stayed');
 });
 
@@ -210,10 +215,11 @@ test('recordClear unlocks, keeps best stars, fills the journal', () => {
   assert.equal(totalStars(save), 2);
   assert.equal(save.ending, null);
 });
-test('clearing all 14 scenes sets an ending; journal can complete', () => {
+test('clearing all 20 scenes sets an ending; journal can complete', () => {
   const save = freshSave();
-  SCENES.forEach((scene, i) => recordClear(save, i, 3, scene.diffs.map((d) => d.type)));
-  assert.equal(totalStars(save), 42);
+  SCENES.forEach((scene, i) => recordClear(save, i, 3, scene.diffs.map((d) => d.type), true));
+  assert.equal(totalStars(save), 60);
+  assert.equal(totalUnmasked(save), 20);
   assert.equal(save.ending, 'Ringmaster of Both Rings');
   assert.ok(journalComplete(save));
   assert.equal(save.unlocked, SCENES.length);
@@ -224,6 +230,84 @@ test('save survives a JSON round-trip (localStorage shape)', () => {
   save.daily['2026-12-16'] = { score: 500, stars: 3, mistakes: 0, seconds: 60 };
   const back = JSON.parse(JSON.stringify(save));
   assert.deepEqual(back, save);
+});
+
+
+// ---- ACCUSE THE LIAR (the second verb) ----
+test('suspect signatures partition the 8 trick families', () => {
+  const fams = SUSPECTS.flatMap((su) => su.signature);
+  assert.equal(SUSPECTS.length, 4);
+  assert.deepEqual([...fams].sort(), Object.keys(FAMILIES).sort());
+  for (const su of SUSPECTS) assert.equal(su.signature.length, 2);
+});
+test('every scene has a unique culprit by signature count', () => {
+  const culprits = new Set();
+  for (const scene of SCENES) {
+    const counts = signatureCounts(scene);
+    const sorted = Object.values(counts).sort((a, b) => b - a);
+    assert.ok(sorted[0] > sorted[1], `${scene.id}: culprit not unique ${JSON.stringify(counts)}`);
+    assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), scene.diffs.length);
+    culprits.add(culpritFor(scene).id);
+  }
+  assert.equal(culprits.size, 4, 'all four suspects are the liar somewhere');
+});
+test('three suspects presented per scene, culprit among them', () => {
+  for (const scene of SCENES) {
+    const trio = suspectsFor(scene);
+    assert.equal(trio.length, 3);
+    assert.equal(new Set(trio.map((su) => su.id)).size, 3);
+    assert.ok(trio.some((su) => su.id === culpritFor(scene).id), scene.id);
+  }
+});
+test('evidence tallies only the differences found so far', () => {
+  const scene = SCENES[14]; // Vanishing Cabinet, Vesper's work
+  const run = createRun(scene);
+  assert.equal(Object.values(evidenceFor(run)).reduce((a, b) => a + b, 0), 0);
+  for (const d of run.diffs.slice(0, 5)) guess(run, d.x, d.y);
+  const ev = evidenceFor(run);
+  assert.equal(Object.values(ev).reduce((a, b) => a + b, 0), 5);
+  assert.equal(ev.vesper, 5, 'first five finds are all vanish/shadow');
+  assert.equal(culpritFor(scene).id, 'vesper');
+});
+test('correct accusation pays base + early bonus; once only', () => {
+  const scene = SCENES[0];
+  const run = createRun(scene);
+  guess(run, run.diffs[0].x, run.diffs[0].y);
+  const before = run.score;
+  const res = accuse(run, scene, culpritFor(scene).id);
+  assert.ok(res.correct);
+  assert.equal(res.points, ACCUSE_BASE + ACCUSE_EARLY * (scene.diffs.length - 1));
+  assert.equal(run.score, before + res.points);
+  assert.equal(accuse(run, scene, culpritFor(scene).id), null, 'second accusation refused');
+});
+test('accusing after finding everything pays the base bonus', () => {
+  const scene = SCENES[2];
+  const run = createRun(scene);
+  run.diffs.forEach((d) => guess(run, d.x, d.y));
+  const res = accuse(run, scene, culpritFor(scene).id);
+  assert.equal(res.points, ACCUSE_BASE);
+});
+test('wrong accusation costs points; Zen never penalises', () => {
+  const scene = SCENES[0];
+  const innocent = suspectsFor(scene).find((su) => su.id !== culpritFor(scene).id);
+  const run = createRun(scene);
+  run.score = 500;
+  const res = accuse(run, scene, innocent.id);
+  assert.ok(!res.correct);
+  assert.equal(res.points, -ACCUSE_WRONG);
+  assert.equal(run.score, 500 - ACCUSE_WRONG);
+  const zen = createRun(scene, 'zen');
+  zen.score = 500;
+  assert.equal(accuse(zen, scene, innocent.id).points, 0);
+  assert.equal(zen.score, 500);
+});
+test('recordClear tracks unmasked liars per scene', () => {
+  const save = freshSave();
+  recordClear(save, 0, 3, [], true);
+  recordClear(save, 1, 3, [], false);
+  assert.equal(totalUnmasked(save), 1);
+  recordClear(save, 0, 3, [], true);
+  assert.equal(totalUnmasked(save), 1, 'no double count');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
