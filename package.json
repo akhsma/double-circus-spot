@@ -1,0 +1,1 @@
+{"name":"double-circus-spot","private":true,"scripts":{"serve":"node serve.ts","test":"node tests.mjs"},"type":"module"}
